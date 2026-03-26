@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "stservo-hand": {
+      "command": "python3",
+      "args": ["mcp_hand_server.py"],
+      "cwd": "/Users/cypherock/Downloads/stservo-env",
+      "env": {
+        "SERVO_CONFIG": "/Users/cypherock/Downloads/stservo-env/servo_config.json"
+      }
+    }
+  }
+}

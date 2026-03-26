@@ -1,0 +1,11 @@
+{
+  "port": "/dev/tty.usbmodem5AE60533961",
+  "baud": 1000000,
+  "model": "sms",
+  "motor_ids": [21, 4, 23, 24, 25, 26, 27],
+  "home_pos": 2048,
+  "speed": 1500,
+  "acc": 50,
+  "wrap_range": 4096,
+  "poll_delay_ms": 150
+}

@@ -1,0 +1,203 @@
+import tkinter as tk
+from tkinter import ttk, messagebox
+import threading
+import time
+import os
+
+# Attempt to import from same directory
+try:
+    from port_handler import PortHandler
+    from sms_sts import sms_sts
+    from scscl import scscl
+    from scservo_def import *
+except ImportError:
+    messagebox.showerror("Import Error", "Library files (.py) not found in the current directory!")
+
+class ProfessionalSCServoGUI:
+    def __init__(self, root):
+        self.root = root
+        self.root.title("SCServo SDK - Professional Control")
+        self.root.geometry("900x850")
+
+        self.portHandler = None
+        self.servo = None
+        self.connected = False
+        self.is_monitoring = False
+
+        self.setup_ui()
+
+    def setup_ui(self):
+        # 1. Connection Panel
+        conn_frame = ttk.LabelFrame(self.root, text="1. Communication Setup")
+        conn_frame.pack(fill="x", padx=10, pady=5)
+
+        ttk.Label(conn_frame, text="Port:").grid(row=0, column=0, padx=5)
+        self.ent_port = ttk.Entry(conn_frame, width=12)
+        self.ent_port.insert(0, "COM3")
+        self.ent_port.grid(row=0, column=1, padx=5)
+
+        ttk.Label(conn_frame, text="Baud:").grid(row=0, column=2, padx=5)
+        self.cmb_baud = ttk.Combobox(conn_frame, values=[1000000, 500000, 115200], width=10)
+        self.cmb_baud.current(0)
+        self.cmb_baud.grid(row=0, column=3, padx=5)
+
+        ttk.Label(conn_frame, text="Series:").grid(row=0, column=4, padx=5)
+        self.cmb_model = ttk.Combobox(conn_frame, values=["SMS/STS", "SCSCL"], width=10)
+        self.cmb_model.current(0)
+        self.cmb_model.grid(row=0, column=5, padx=5)
+
+        self.btn_connect = ttk.Button(conn_frame, text="Open Port", command=self.toggle_connection)
+        self.btn_connect.grid(row=0, column=6, padx=15, pady=10)
+
+        # 2. Tabs
+        self.tabs = ttk.Notebook(self.root)
+        self.tabs.pack(fill="both", expand=True, padx=10, pady=5)
+
+        self.tab_ctrl = ttk.Frame(self.tabs)
+        self.tab_eeprom = ttk.Frame(self.tabs)
+        self.tabs.add(self.tab_ctrl, text="Control & Monitoring")
+        self.tabs.add(self.tab_eeprom, text="EEPROM Settings")
+
+        self.init_control_tab()
+        self.init_eeprom_tab()
+
+    def init_control_tab(self):
+        # ID & Ping
+        id_f = ttk.Frame(self.tab_ctrl)
+        id_f.pack(fill="x", pady=10)
+        ttk.Label(id_f, text="Servo ID:").pack(side="left", padx=10)
+        self.spin_id = ttk.Spinbox(id_f, from_=0, to=253, width=5)
+        self.spin_id.set(1)
+        self.spin_id.pack(side="left")
+        ttk.Button(id_f, text="Ping Servo", command=self.ping_servo).pack(side="left", padx=10)
+
+        # MOTION CONTROL (Retained)
+        move_f = ttk.LabelFrame(self.tab_ctrl, text="Movement")
+        move_f.pack(fill="x", padx=10, pady=5)
+        
+        ttk.Label(move_f, text="Target Position (0-4095):").grid(row=0, column=0, padx=10, pady=10)
+        self.pos_slider = ttk.Scale(move_f, from_=0, to=4095, orient="horizontal")
+        self.pos_slider.grid(row=0, column=1, sticky="ew", padx=10)
+        
+        ttk.Button(move_f, text="Write Position", command=self.write_pos).grid(row=1, column=1, pady=5, sticky="e")
+
+        # TORQUE CONTROL (Updated Logic)
+        t_frame = ttk.LabelFrame(self.tab_ctrl, text="Torque Control")
+        t_frame.pack(fill="x", padx=10, pady=5)
+        
+        ttk.Button(t_frame, text="RELEASE TORQUE (Loose)", command=lambda: self.set_torque(0)).grid(row=0, column=0, padx=10, pady=10)
+        ttk.Button(t_frame, text="LOCK TORQUE (Active)", command=lambda: self.set_torque(1)).grid(row=0, column=1, padx=10, pady=10)
+        self.lbl_t_status = ttk.Label(t_frame, text="Status: Motor Active", font=("Arial", 9, "bold"))
+        self.lbl_t_status.grid(row=0, column=2, padx=15)
+
+        # TELEMETRY
+        mon_f = ttk.LabelFrame(self.tab_ctrl, text="Real-time Data")
+        mon_f.pack(fill="both", expand=True, padx=10, pady=5)
+        self.lbl_telemetry = ttk.Label(mon_f, text="No Data", font=("Courier", 11), justify="left")
+        self.lbl_telemetry.pack(pady=20, padx=20)
+        self.btn_monitor = ttk.Button(mon_f, text="Start Monitor", command=self.toggle_monitor)
+        self.btn_monitor.pack(pady=5)
+
+    def init_eeprom_tab(self):
+        # Change ID section
+        id_f = ttk.LabelFrame(self.tab_eeprom, text="Change Servo ID (EPROM)")
+        id_f.pack(fill="x", padx=10, pady=10)
+        
+        ttk.Label(id_f, text="Current ID:").grid(row=0, column=0, padx=5, pady=10)
+        self.ent_old_id = ttk.Entry(id_f, width=5)
+        self.ent_old_id.grid(row=0, column=1)
+        
+        ttk.Label(id_f, text="New ID:").grid(row=0, column=2, padx=5)
+        self.ent_new_id = ttk.Entry(id_f, width=5)
+        self.ent_new_id.grid(row=0, column=3)
+        
+        ttk.Button(id_f, text="Apply Change", command=self.change_id).grid(row=0, column=4, padx=20)
+
+    # --- Logic ---
+
+    def toggle_connection(self):
+        if not self.connected:
+            port = self.ent_port.get()
+            baud = int(self.cmb_baud.get())
+            self.portHandler = PortHandler(port)
+            if self.portHandler.setBaudRate(baud):
+                if self.cmb_model.get() == "SMS/STS":
+                    self.servo = sms_sts(self.portHandler)
+                else:
+                    self.servo = scscl(self.portHandler)
+                self.connected = True
+                self.btn_connect.config(text="Disconnect")
+            else:
+                messagebox.showerror("Error", "Could not open port.")
+        else:
+            self.is_monitoring = False
+            self.portHandler.closePort()
+            self.connected = False
+            self.btn_connect.config(text="Open Port")
+
+    def ping_servo(self):
+        if not self.connected: return
+        sid = int(self.spin_id.get())
+        _, res, err = self.servo.ping(sid)
+        if res == COMM_SUCCESS:
+            messagebox.showinfo("Ping", f"ID {sid} Found!")
+        else:
+            messagebox.showwarning("Ping", f"ID {sid} Not Responding.")
+
+    def write_pos(self):
+        if not self.connected: return
+        sid = int(self.spin_id.get())
+        pos = int(self.pos_slider.get())
+        
+        # Ensure motor is on before command
+        self.servo.write1ByteTxRx(sid, 40, 1)
+        
+        if isinstance(self.servo, sms_sts):
+            self.servo.WritePosEx(sid, pos, 1500, 50)
+        else:
+            self.servo.WritePos(sid, pos, 0, 1500)
+
+    def set_torque(self, state):
+        if not self.connected: return
+        sid = int(self.spin_id.get())
+        res, err = self.servo.write1ByteTxRx(sid, 40, state)
+        if res == COMM_SUCCESS:
+            msg = "LOOSE (Manual)" if state == 0 else "Motor Active"
+            self.lbl_t_status.config(text=f"Status: {msg}", foreground="green" if state==0 else "black")
+
+    def toggle_monitor(self):
+        if not self.connected: return
+        self.is_monitoring = not self.is_monitoring
+        self.btn_monitor.config(text="Stop Monitor" if self.is_monitoring else "Start Monitor")
+        if self.is_monitoring:
+            threading.Thread(target=self.mon_thread, daemon=True).start()
+
+    def mon_thread(self):
+        while self.is_monitoring and self.connected:
+            sid = int(self.spin_id.get())
+            pos, speed, res, err = self.servo.ReadPosSpeed(sid)
+            v, _, _ = self.servo.read1ByteTxRx(sid, 65)
+            t, _, _ = self.servo.read1ByteTxRx(sid, 66)
+
+            if res == COMM_SUCCESS:
+                info = (f"ID: {sid} | Pos: {pos} | Spd: {speed}\n"
+                        f"Volt: {v/10.0}V | Temp: {t}°C | Err: {err}")
+                self.lbl_telemetry.config(text=info)
+            time.sleep(0.1)
+
+    def change_id(self):
+        if not self.connected: return
+        try:
+            old = int(self.ent_old_id.get())
+            new = int(self.ent_new_id.get())
+            if messagebox.askyesno("Confirm", f"Change ID {old} to {new}?"):
+                res, err = self.servo.write1ByteTxRx(old, 5, new)
+                if res == COMM_SUCCESS:
+                    messagebox.showinfo("Success", "ID updated.")
+        except:
+            pass
+
+if __name__ == "__main__":
+    root = tk.Tk()
+    app = ProfessionalSCServoGUI(root)
+    root.mainloop()
